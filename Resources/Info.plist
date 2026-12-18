@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key>
+    <string>SecondDock</string>
+    <key>CFBundleDisplayName</key>
+    <string>SecondDock</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.seconddock.app</string>
+    <key>CFBundleExecutable</key>
+    <string>SecondDockApp</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>CFBundleShortVersionString</key>
+    <string>1.0.0</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.0</string>
+    <key>LSUIElement</key>
+    <true/>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>SecondDock에서 휴지통 비우기를 요청할 때 Finder에 명령을 전달하기 위해 사용합니다.</string>
+</dict>
+</plist>
