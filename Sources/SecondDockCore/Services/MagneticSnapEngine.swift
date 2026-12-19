@@ -69,12 +69,27 @@ public enum MagneticSnapEngine {
         screens: [ScreenDescriptor],
         forbidden: DockAnchor?
     ) -> (DockAnchor, ScreenDescriptor)? {
+        resolveValidAnchor(
+            preference: preferred.map { SavedDockPreference(anchor: $0) },
+            screens: screens,
+            forbidden: forbidden
+        )
+    }
+
+    /// Resolves a valid anchor from a saved preference using UUID, hardware ID, name, and built-in fallbacks.
+    public static func resolveValidAnchor(
+        preference: SavedDockPreference?,
+        screens: [ScreenDescriptor],
+        forbidden: DockAnchor?
+    ) -> (DockAnchor, ScreenDescriptor)? {
         guard screens.count >= 2 else { return nil }
 
-        if let preferred,
-           isAllowed(preferred, forbidden: forbidden),
-           let matched = screens.first(where: { $0.displayUUID == preferred.displayUUID }) {
-            return (preferred, matched)
+        if let preference,
+           let matched = matchScreen(for: preference, in: screens) {
+            let candidate = DockAnchor(displayUUID: matched.displayUUID, edge: preference.edge)
+            if isAllowed(candidate, forbidden: forbidden) {
+                return (candidate, matched)
+            }
         }
 
         // Prefer external monitors first, then built-in
@@ -92,6 +107,31 @@ public enum MagneticSnapEngine {
                 if isAllowed(candidate, forbidden: forbidden) {
                     return (candidate, screen)
                 }
+            }
+        }
+        return nil
+    }
+
+    private static func matchScreen(
+        for preference: SavedDockPreference,
+        in screens: [ScreenDescriptor]
+    ) -> ScreenDescriptor? {
+        if let byUUID = screens.first(where: { $0.displayUUID == preference.displayUUID }) {
+            return byUUID
+        }
+        if let hardwareID = preference.hardwareID,
+           let byHardwareID = screens.first(where: { $0.hardwareID == hardwareID }) {
+            return byHardwareID
+        }
+        if let name = preference.localizedName,
+           let isBuiltin = preference.isBuiltin,
+           let byNameAndKind = screens.first(where: { $0.isBuiltin == isBuiltin && $0.localizedName == name }) {
+            return byNameAndKind
+        }
+        if let isBuiltin = preference.isBuiltin {
+            let matches = screens.filter { $0.isBuiltin == isBuiltin }
+            if matches.count == 1 {
+                return matches[0]
             }
         }
         return nil

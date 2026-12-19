@@ -2,6 +2,12 @@ import AppKit
 import SecondDockCore
 import SwiftUI
 
+// SecondDock is an accessory app whose panel never becomes key, so NSApp is never active and the
+// WindowServer ignores NSCursor.set() from it. This private connection property lifts that restriction.
+@_silgen_name("CGSMainConnectionID") private func CGSMainConnectionID() -> Int32
+@_silgen_name("CGSSetConnectionProperty")
+private func CGSSetConnectionProperty(_ cid: Int32, _ target: Int32, _ key: CFString, _ value: CFTypeRef) -> Int32
+
 @MainActor
 final class DockPanel: NSPanel {
     var onDragStart: (() -> Void)?
@@ -75,6 +81,9 @@ final class DockPanel: NSPanel {
         isMovable = false
         isMovableByWindowBackground = false
         acceptsMouseMovedEvents = true
+
+        let cid = CGSMainConnectionID()
+        _ = CGSSetConnectionProperty(cid, cid, "SetsCursorInBackground" as CFString, kCFBooleanTrue)
 
         let hostingView = NSHostingView(rootView: rootView)
         hostingView.sizingOptions = []
@@ -181,6 +190,7 @@ final class DockPanel: NSPanel {
                     DockLayoutMetrics.maxCustomIconSize
                 )
                 lastResizedIconSize = clamped
+                resizeHandleView.resizeCursor().set()
                 onResizeUpdate?(clamped, current)
                 return
             }
@@ -272,7 +282,7 @@ private final class ResizeEdgeHandleView: NSView {
         }
     }
 
-    private func resizeCursor() -> NSCursor {
+    func resizeCursor() -> NSCursor {
         dockEdge.isHorizontal ? .resizeUpDown : .resizeLeftRight
     }
 

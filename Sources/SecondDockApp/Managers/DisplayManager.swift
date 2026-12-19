@@ -8,9 +8,11 @@ final class DisplayManager {
     let viewModel: DockViewModel
     let syncService: DockSyncService
     let windowReservationManager: WindowReservationManager
+    let rectangleGapSyncManager: RectangleGapSyncManager
 
     private let tooltipPanel: DockTooltipPanel
     private let previewOverlay: SnapPreviewOverlay
+    private let fullscreenMonitor = FullscreenMonitor()
     private var dockPanel: DockPanel?
 
     private var screenObserverToken: NSObjectProtocol?
@@ -18,11 +20,17 @@ final class DisplayManager {
     private var forbiddenAnchor: DockAnchor?
     private var isResizingEdge = false
     private var isHoveringResizeEdge = false
+    private var isManuallyPaused = false
+    private var autoShowOnDualMonitor = true
+    private var isHiddenForFullscreen = false
 
     private let defaults = UserDefaults.standard
     private static let savedAnchorKey = "seconddock.savedAnchor"
     private static let iconSizeKey = "seconddock.iconSizePreset"
     private static let customIconSizeKey = "seconddock.customIconSize"
+    private static let overlapModeKey = "seconddock.windowOverlapProtectionMode"
+    private static let legacyReserveKey = "seconddock.reserveWindowArea"
+    private static let autoShowKey = "seconddock.autoShowOnDualMonitor"
 
     init() {
         let initialCustomSize: CGFloat
@@ -39,20 +47,56 @@ final class DisplayManager {
             initialCustomSize = DockLayoutMetrics.defaultCustomIconSize
         }
 
+        let isRectangleInstalled = RectangleGapSyncManager.isRectangleInstalled()
+        let initialAutoShow: Bool
+        if UserDefaults.standard.object(forKey: Self.autoShowKey) == nil {
+            initialAutoShow = true
+        } else {
+            initialAutoShow = UserDefaults.standard.bool(forKey: Self.autoShowKey)
+        }
+
+        let initialOverlapMode: WindowOverlapProtectionMode
+        if let rawMode = UserDefaults.standard.string(forKey: Self.overlapModeKey),
+           let parsedMode = WindowOverlapProtectionMode(rawValue: rawMode) {
+            if parsedMode == .rectangleGapSync && !isRectangleInstalled {
+                initialOverlapMode = .accessibilityClamp
+            } else {
+                initialOverlapMode = parsedMode
+            }
+        } else if isRectangleInstalled {
+            initialOverlapMode = .rectangleGapSync
+        } else if UserDefaults.standard.object(forKey: Self.legacyReserveKey) != nil,
+                  !UserDefaults.standard.bool(forKey: Self.legacyReserveKey) {
+            initialOverlapMode = .off
+        } else {
+            initialOverlapMode = .accessibilityClamp
+        }
+
         let syncService = DockSyncService()
         let windowReservationManager = WindowReservationManager()
+        let rectangleGapSyncManager = RectangleGapSyncManager()
         let viewModel = DockViewModel(trashURL: syncService.trashURL, customIconSize: initialCustomSize)
-        viewModel.isWindowReservationEnabled = windowReservationManager.isEnabled
+        viewModel.overlapProtectionMode = initialOverlapMode
+        viewModel.isRectangleInstalled = isRectangleInstalled
+        viewModel.autoShowOnDualMonitor = initialAutoShow
         viewModel.hasAccessibilityPermission = windowReservationManager.hasAccessibilityPermission
 
+        // Ensure AX observer never runs unless accessibility clamp mode is explicitly selected
+        windowReservationManager.setEnabled(initialOverlapMode == .accessibilityClamp, promptIfNeeded: false)
+
+        self.autoShowOnDualMonitor = initialAutoShow
         self.syncService = syncService
         self.windowReservationManager = windowReservationManager
+        self.rectangleGapSyncManager = rectangleGapSyncManager
         self.viewModel = viewModel
         self.tooltipPanel = DockTooltipPanel()
         self.previewOverlay = SnapPreviewOverlay()
 
         windowReservationManager.onStatusChanged = { [weak self] in
             self?.refreshPermissionStatus()
+        }
+        fullscreenMonitor.onFullscreenStateChanged = { [weak self] isFullscreen in
+            self?.handleFullscreenStateChanged(isFullscreen)
         }
 
         let rootView = DockView(
@@ -83,11 +127,11 @@ final class DisplayManager {
             onResetPosition: { [weak self] in
                 self?.resetPosition()
             },
-            onToggleWindowReservation: { [weak self] in
-                self?.toggleWindowReservation()
+            onSelectOverlapMode: { [weak self] mode in
+                self?.setOverlapProtectionMode(mode)
             },
-            onRequestAccessibility: { [weak self] in
-                self?.requestAccessibilityPermission()
+            onPauseSecondDock: { [weak self] in
+                self?.toggleManualPause()
             },
             onQuitSecondDock: {
                 NSApp.terminate(nil)
@@ -136,8 +180,6 @@ final class DisplayManager {
                 self?.refreshDisplaysAndLayout()
             }
         }
-
-        refreshDisplaysAndLayout()
     }
 
     deinit {
@@ -151,7 +193,10 @@ final class DisplayManager {
             NotificationCenter.default.removeObserver(token)
             screenObserverToken = nil
         }
+        fullscreenMonitor.stop()
+        isHiddenForFullscreen = false
         windowReservationManager.stop()
+        rectangleGapSyncManager.restoreIfNeeded(isShuttingDown: true)
         syncService.stop()
         tooltipPanel.hide()
         previewOverlay.hide()
@@ -159,12 +204,28 @@ final class DisplayManager {
     }
 
     func refreshDisplaysAndLayout() {
+        let hadMultipleScreens = viewModel.hasMultipleScreens
         screens = Self.collectScreenDescriptors()
+        let hasMultipleScreens = screens.count >= 2
+        viewModel.hasMultipleScreens = hasMultipleScreens
+        viewModel.isRectangleInstalled = RectangleGapSyncManager.isRectangleInstalled()
         refreshPermissionStatus()
 
-        // Strict rule: never show on 1 or fewer monitors, and free watcher/cache/AX resources
-        guard screens.count >= 2 else {
-            hideForSingleMonitor()
+        // Strict rule: never show on 1 or fewer monitors, and free watcher/cache/AX/gap resources
+        guard hasMultipleScreens else {
+            isManuallyPaused = false
+            viewModel.isManuallyPaused = false
+            hideDock(statusText: "단독 화면 — 숨김")
+            return
+        }
+
+        if !hadMultipleScreens && !autoShowOnDualMonitor {
+            isManuallyPaused = true
+            viewModel.isManuallyPaused = true
+        }
+
+        if isManuallyPaused {
+            hideDock(statusText: autoShowOnDualMonitor ? "일시 숨김 — 메뉴에서 다시 표시" : "수동 대기 중 — 메뉴에서 표시")
             return
         }
 
@@ -174,33 +235,74 @@ final class DisplayManager {
         forbiddenAnchor = NativeDockDetector.detect(screens: screens, dockPlistURL: syncService.plistURL)
         viewModel.forbiddenAnchor = forbiddenAnchor
 
-        let savedAnchor = loadSavedAnchor()
+        let savedPreference = loadSavedPreference()
         guard let resolved = MagneticSnapEngine.resolveValidAnchor(
-            preferred: savedAnchor,
+            preference: savedPreference,
             screens: screens,
             forbidden: forbiddenAnchor
         ) else {
-            hideForSingleMonitor()
+            hideDock(statusText: "표시 가능한 위치 없음")
             return
         }
 
+        // Never overwrite savedAnchorKey on automatic fallback; only explicit drag-end saves position.
         let (anchor, screen) = resolved
-        if anchor != savedAnchor {
-            saveAnchor(anchor)
-        }
-
         applyLayout(anchor: anchor, screen: screen, animated: false)
-        dockPanel?.orderFrontRegardless()
+        if isHiddenForFullscreen {
+            tooltipPanel.hide()
+            dockPanel?.orderOut(nil)
+        } else {
+            dockPanel?.orderFrontRegardless()
+        }
     }
 
     func setIconSizePreset(_ preset: DockIconSizePreset) {
         commitResize(iconSize: preset.pointSize)
     }
 
-    func toggleWindowReservation() {
-        windowReservationManager.setEnabled(!windowReservationManager.isEnabled)
+    func toggleManualPause() {
+        guard screens.count >= 2 else { return }
+        isManuallyPaused.toggle()
+        viewModel.isManuallyPaused = isManuallyPaused
+        refreshDisplaysAndLayout()
+    }
+
+    func setAutoShowOnDualMonitor(_ enabled: Bool) {
+        autoShowOnDualMonitor = enabled
+        defaults.set(enabled, forKey: Self.autoShowKey)
+        viewModel.autoShowOnDualMonitor = enabled
+
+        if enabled && screens.count >= 2 && isManuallyPaused {
+            isManuallyPaused = false
+            viewModel.isManuallyPaused = false
+            refreshDisplaysAndLayout()
+        }
+    }
+
+    func setOverlapProtectionMode(_ mode: WindowOverlapProtectionMode) {
+        let effectiveMode: WindowOverlapProtectionMode
+        if mode == .rectangleGapSync && !RectangleGapSyncManager.isRectangleInstalled() {
+            effectiveMode = .off
+        } else {
+            effectiveMode = mode
+        }
+
+        viewModel.overlapProtectionMode = effectiveMode
+        defaults.set(effectiveMode.rawValue, forKey: Self.overlapModeKey)
+
+        switch effectiveMode {
+        case .rectangleGapSync:
+            windowReservationManager.setEnabled(false, promptIfNeeded: false)
+        case .accessibilityClamp:
+            rectangleGapSyncManager.restoreIfNeeded(isShuttingDown: false)
+            windowReservationManager.setEnabled(true, promptIfNeeded: true)
+        case .off:
+            windowReservationManager.setEnabled(false, promptIfNeeded: false)
+            rectangleGapSyncManager.restoreIfNeeded(isShuttingDown: false)
+        }
+
         refreshPermissionStatus()
-        if windowReservationManager.isEnabled,
+        if viewModel.isActive,
            let anchor = viewModel.currentAnchor,
            let screen = screens.first(where: { $0.displayUUID == anchor.displayUUID }) {
             updateWindowReservation(anchor: anchor, screen: screen, metrics: viewModel.metrics)
@@ -215,11 +317,11 @@ final class DisplayManager {
     func refreshPermissionStatus() {
         let wasTrusted = viewModel.hasAccessibilityPermission
         let isTrusted = windowReservationManager.hasAccessibilityPermission
-        viewModel.isWindowReservationEnabled = windowReservationManager.isEnabled
         viewModel.hasAccessibilityPermission = isTrusted
 
         if !wasTrusted && isTrusted,
-           windowReservationManager.isEnabled,
+           viewModel.overlapProtectionMode == .accessibilityClamp,
+           viewModel.isActive,
            screens.count >= 2,
            let anchor = viewModel.currentAnchor,
            let screen = screens.first(where: { $0.displayUUID == anchor.displayUUID }) {
@@ -307,18 +409,34 @@ final class DisplayManager {
         recalculateDockedFrame(animated: false, updateReservation: true)
     }
 
-    private func hideForSingleMonitor() {
+    private func hideDock(statusText: String) {
+        fullscreenMonitor.stop()
+        isHiddenForFullscreen = false
         windowReservationManager.stop()
+        rectangleGapSyncManager.restoreIfNeeded(isShuttingDown: false)
         isResizingEdge = false
         isHoveringResizeEdge = false
         tooltipPanel.hide()
         previewOverlay.hide()
         dockPanel?.orderOut(nil)
         syncService.stop()
+        viewModel.snapshot = DockSnapshot.empty(trashURL: syncService.trashURL)
         viewModel.isActive = false
         viewModel.isDragging = false
         viewModel.currentAnchor = nil
-        viewModel.statusText = "단독 화면 — 숨김"
+        viewModel.isOnMainDisplay = false
+        viewModel.statusText = statusText
+    }
+
+    private func handleFullscreenStateChanged(_ isFullscreen: Bool) {
+        isHiddenForFullscreen = isFullscreen
+        guard viewModel.isActive, !viewModel.isDragging, !isResizingEdge else { return }
+        if isFullscreen {
+            tooltipPanel.hide()
+            dockPanel?.orderOut(nil)
+        } else {
+            dockPanel?.orderFrontRegardless()
+        }
     }
 
     private func recalculateDockedFrame(animated: Bool, updateReservation: Bool = true) {
@@ -362,6 +480,10 @@ final class DisplayManager {
             }
         }
 
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? screen.frame.height
+        fullscreenMonitor.start(targetScreen: screen, primaryScreenHeight: primaryHeight)
+        isHiddenForFullscreen = fullscreenMonitor.isTargetScreenFullscreen
+
         if updateReservation {
             updateWindowReservation(anchor: anchor, screen: screen, metrics: metrics)
         }
@@ -372,13 +494,33 @@ final class DisplayManager {
         screen: ScreenDescriptor,
         metrics: DockLayoutMetrics
     ) {
-        let primaryHeight = NSScreen.screens.first?.frame.height ?? screen.frame.height
-        windowReservationManager.updateReservation(
-            screen: screen,
-            edge: anchor.edge,
-            reservedThickness: metrics.reservedThickness(margin: 6),
-            primaryScreenHeight: primaryHeight
-        )
+        viewModel.isOnMainDisplay = screen.isMainDisplay
+        let reservedThickness = metrics.reservedThickness(margin: 6)
+
+        switch viewModel.overlapProtectionMode {
+        case .rectangleGapSync:
+            windowReservationManager.stop()
+            let config = RectangleGapConfig.compute(
+                screen: screen,
+                edge: anchor.edge,
+                reservedThickness: reservedThickness
+            )
+            rectangleGapSyncManager.apply(config: config)
+
+        case .accessibilityClamp:
+            rectangleGapSyncManager.restoreIfNeeded(isShuttingDown: false)
+            let primaryHeight = NSScreen.screens.first?.frame.height ?? screen.frame.height
+            windowReservationManager.updateReservation(
+                screen: screen,
+                edge: anchor.edge,
+                reservedThickness: reservedThickness,
+                primaryScreenHeight: primaryHeight
+            )
+
+        case .off:
+            windowReservationManager.stop()
+            rectangleGapSyncManager.restoreIfNeeded(isShuttingDown: false)
+        }
     }
 
     private func computeMetrics(for screen: ScreenDescriptor, edge: DockEdge) -> DockLayoutMetrics {
@@ -436,8 +578,14 @@ final class DisplayManager {
             return
         }
 
-        saveAnchor(snap.anchor)
+        savePreference(anchor: snap.anchor, screen: snap.screen)
         applyLayout(anchor: snap.anchor, screen: snap.screen, animated: true)
+        if isHiddenForFullscreen {
+            tooltipPanel.hide()
+            dockPanel?.orderOut(nil)
+        } else {
+            dockPanel?.orderFrontRegardless()
+        }
     }
 
     private func handleHover(item: DockItem?, screenRect: CGRect?) {
@@ -458,13 +606,20 @@ final class DisplayManager {
         )
     }
 
-    private func loadSavedAnchor() -> DockAnchor? {
+    private func loadSavedPreference() -> SavedDockPreference? {
         guard let data = defaults.data(forKey: Self.savedAnchorKey) else { return nil }
-        return try? JSONDecoder().decode(DockAnchor.self, from: data)
+        if let pref = try? JSONDecoder().decode(SavedDockPreference.self, from: data) {
+            return pref
+        }
+        if let legacy = try? JSONDecoder().decode(DockAnchor.self, from: data) {
+            return SavedDockPreference(anchor: legacy)
+        }
+        return nil
     }
 
-    private func saveAnchor(_ anchor: DockAnchor) {
-        if let data = try? JSONEncoder().encode(anchor) {
+    private func savePreference(anchor: DockAnchor, screen: ScreenDescriptor) {
+        let preference = SavedDockPreference(anchor: anchor, screen: screen)
+        if let data = try? JSONEncoder().encode(preference) {
             defaults.set(data, forKey: Self.savedAnchorKey)
         }
     }
@@ -481,12 +636,24 @@ final class DisplayManager {
                 uuidString = "screen-\(index)-\(Int(screen.frame.width))x\(Int(screen.frame.height))"
             }
 
+            let hardwareID: String?
+            if displayID != 0 {
+                let vendor = CGDisplayVendorNumber(displayID)
+                let model = CGDisplayModelNumber(displayID)
+                let serial = CGDisplaySerialNumber(displayID)
+                hardwareID = (vendor != 0 || model != 0 || serial != 0) ? "\(vendor)-\(model)-\(serial)" : nil
+            } else {
+                hardwareID = nil
+            }
+
             return ScreenDescriptor(
                 displayUUID: uuidString,
                 localizedName: screen.localizedName,
                 isBuiltin: displayID != 0 ? CGDisplayIsBuiltin(displayID) != 0 : false,
                 frame: screen.frame,
-                visibleFrame: screen.visibleFrame
+                visibleFrame: screen.visibleFrame,
+                hardwareID: hardwareID,
+                isMainDisplay: index == 0
             )
         }
     }

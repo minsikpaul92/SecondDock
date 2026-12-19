@@ -38,6 +38,12 @@ private struct MenuBarContentView: View {
         Text(vm.statusText)
             .font(.caption)
 
+        if vm.hasMultipleScreens {
+            Button(vm.isActive ? "SecondDock 일시 숨김" : "SecondDock 표시") {
+                displayManager.toggleManualPause()
+            }
+        }
+
         Divider()
 
         Menu("아이콘 크기 (\(Int(vm.customIconSize.rounded()))pt)") {
@@ -56,19 +62,34 @@ private struct MenuBarContentView: View {
             Text("Dock 안쪽 모서리를 드래그해 자유롭게 크기 조절")
         }
 
-        if vm.hasAccessibilityPermission {
-            Button {
-                displayManager.toggleWindowReservation()
-            } label: {
-                if vm.isWindowReservationEnabled {
-                    Label("창 최대화 시 Dock 가림 방지", systemImage: "checkmark")
-                } else {
-                    Text("창 최대화 시 Dock 가림 방지")
+        Menu("창 가림 방지") {
+            ForEach(WindowOverlapProtectionMode.allCases, id: \.self) { mode in
+                let labelText: String = {
+                    switch mode {
+                    case .rectangleGapSync:
+                        return vm.isRectangleInstalled ? mode.displayNameKorean : "Rectangle 여백 자동 연동 (미설치)"
+                    case .accessibilityClamp:
+                        return vm.hasAccessibilityPermission ? mode.displayNameKorean : "접근성 강제 축소 (권한 필요)"
+                    case .off:
+                        return mode.displayNameKorean
+                    }
+                }()
+
+                Button {
+                    displayManager.setOverlapProtectionMode(mode)
+                } label: {
+                    if vm.overlapProtectionMode == mode {
+                        Label(labelText, systemImage: "checkmark")
+                    } else {
+                        Text(labelText)
+                    }
                 }
+                .disabled(mode == .rectangleGapSync && !vm.isRectangleInstalled)
             }
-        } else {
-            Button("창 가림 방지 켜기 (접근성 권한 필요)") {
-                displayManager.requestAccessibilityPermission()
+
+            if vm.overlapProtectionMode == .rectangleGapSync && vm.isActive && !vm.isOnMainDisplay {
+                Divider()
+                Text("주 모니터 배치 시 자동 여백 적용")
             }
         }
 
@@ -81,6 +102,16 @@ private struct MenuBarContentView: View {
             displayManager.syncNow()
         }
         .disabled(!vm.isActive)
+
+        Button {
+            displayManager.setAutoShowOnDualMonitor(!vm.autoShowOnDualMonitor)
+        } label: {
+            if vm.autoShowOnDualMonitor {
+                Label("듀얼 모니터 연결 시 자동 표시", systemImage: "checkmark")
+            } else {
+                Text("듀얼 모니터 연결 시 자동 표시")
+            }
+        }
 
         Button {
             toggleLaunchAtLogin()

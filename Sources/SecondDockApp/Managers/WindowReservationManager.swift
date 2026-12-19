@@ -2,7 +2,10 @@ import AppKit
 import ApplicationServices
 import CoreGraphics
 import Foundation
+import OSLog
 import SecondDockCore
+
+private let log = Logger(subsystem: "com.seconddock.app", category: "reservation")
 
 @MainActor
 final class WindowReservationManager {
@@ -48,6 +51,7 @@ final class WindowReservationManager {
         } else {
             self.isEnabled = UserDefaults.standard.bool(forKey: Self.enabledDefaultsKey)
         }
+        log.notice("launch: AXIsProcessTrusted=\(AXIsProcessTrusted(), privacy: .public) enabled=\(self.isEnabled, privacy: .public) path=\(Bundle.main.bundlePath, privacy: .public)")
     }
 
     deinit {
@@ -93,12 +97,12 @@ final class WindowReservationManager {
         clampVisibleStandardWindowsOnTargetScreen()
     }
 
-    func setEnabled(_ enabled: Bool) {
+    func setEnabled(_ enabled: Bool, promptIfNeeded: Bool = true) {
         isEnabled = enabled
         UserDefaults.standard.set(enabled, forKey: Self.enabledDefaultsKey)
         onStatusChanged?()
 
-        if enabled && !AXIsProcessTrusted() {
+        if enabled && promptIfNeeded && !AXIsProcessTrusted() {
             requestAccessibilityPermission()
         }
 
@@ -163,6 +167,7 @@ final class WindowReservationManager {
         let trusted = AXIsProcessTrusted()
         if trusted != wasTrusted {
             wasTrusted = trusted
+            log.notice("AXIsProcessTrusted changed to \(trusted, privacy: .public)")
             onStatusChanged?()
             if trusted {
                 clampVisibleStandardWindowsOnTargetScreen()
@@ -196,6 +201,7 @@ final class WindowReservationManager {
         var observer: AXObserver?
         let status = AXObserverCreate(pid, windowReservationAXCallback, &observer)
         guard status == .success, let observer else {
+            log.error("AXObserverCreate pid=\(pid, privacy: .public) failed: \(status.rawValue, privacy: .public)")
             return
         }
 
@@ -264,6 +270,7 @@ final class WindowReservationManager {
 
     fileprivate func handleAXEvent(element: AXUIElement, notification: String) {
         guard isWorkspaceObserving, !isAdjusting else { return }
+        log.debug("AX \(notification, privacy: .public) pid=\(self.observedPID, privacy: .public)")
         if notification == kAXFocusedWindowChangedNotification || notification == kAXMainWindowChangedNotification {
             refreshFocusedWindowObservation()
             scheduleTwoStageClamp(element: nil, retryCount: 0)
@@ -386,11 +393,13 @@ final class WindowReservationManager {
             edge: targetEdge,
             reservedThickness: reservedThickness
         ) else {
+            log.debug("no clamp needed for \(NSStringFromRect(windowFrameCG), privacy: .public)")
             return
         }
 
         isAdjusting = true
         defer { isAdjusting = false }
+        log.notice("clamp \(NSStringFromRect(windowFrameCG), privacy: .public) -> \(NSStringFromRect(clamped), privacy: .public)")
 
         // Temporarily disable AXEnhancedUserInterface for Electron/Chromium apps (same pattern as Rectangle)
         var pid: pid_t = 0
@@ -415,14 +424,16 @@ final class WindowReservationManager {
             || abs(clamped.size.height - windowFrameCG.size.height) >= 1.0 {
             var newSize = clamped.size
             if let sizeValue = AXValueCreate(.cgSize, &newSize) {
-                AXUIElementSetAttributeValue(windowElement, kAXSizeAttribute as CFString, sizeValue)
+                let err = AXUIElementSetAttributeValue(windowElement, kAXSizeAttribute as CFString, sizeValue)
+                log.notice("set size -> AXError \(err.rawValue, privacy: .public)")
             }
         }
         if abs(clamped.origin.x - windowFrameCG.origin.x) >= 1.0
             || abs(clamped.origin.y - windowFrameCG.origin.y) >= 1.0 {
             var newPos = clamped.origin
             if let posValue = AXValueCreate(.cgPoint, &newPos) {
-                AXUIElementSetAttributeValue(windowElement, kAXPositionAttribute as CFString, posValue)
+                let err = AXUIElementSetAttributeValue(windowElement, kAXPositionAttribute as CFString, posValue)
+                log.notice("set position -> AXError \(err.rawValue, privacy: .public)")
             }
         }
     }

@@ -108,4 +108,111 @@ final class MagneticSnapEngineTests: XCTestCase {
         XCTAssertEqual(metrics.contentSize.height, 51)
         XCTAssertEqual(metrics.reservedThickness(margin: 6), 63)
     }
+
+    func testSavedDockPreferenceDecodesLegacyDockAnchorJSON() throws {
+        let legacyJSON = #"{"edge":"bottom","displayUUID":"EXT-UUID"}"#.data(using: .utf8)!
+        let decoded = try JSONDecoder().decode(SavedDockPreference.self, from: legacyJSON)
+        XCTAssertEqual(decoded.displayUUID, "EXT-UUID")
+        XCTAssertEqual(decoded.edge, .bottom)
+        XCTAssertNil(decoded.hardwareID)
+        XCTAssertNil(decoded.localizedName)
+        XCTAssertNil(decoded.isBuiltin)
+    }
+
+    func testResolveValidAnchorMatchesByHardwareIDWhenUUIDChanges() {
+        let relocatedExternal = ScreenDescriptor(
+            displayUUID: "EXT-UUID-NEW-PORT",
+            localizedName: "Pixio PX248P",
+            isBuiltin: false,
+            frame: CGRect(x: 0, y: 0, width: 1920, height: 1080),
+            visibleFrame: CGRect(x: 0, y: 0, width: 1920, height: 1050),
+            hardwareID: "17167-633-1",
+            isMainDisplay: true
+        )
+        let pref = SavedDockPreference(
+            displayUUID: "EXT-UUID-OLD-PORT",
+            hardwareID: "17167-633-1",
+            localizedName: "Different Name",
+            isBuiltin: false,
+            edge: .right
+        )
+        let forbidden = DockAnchor(displayUUID: builtin.displayUUID, edge: .bottom)
+
+        let resolved = MagneticSnapEngine.resolveValidAnchor(
+            preference: pref,
+            screens: [relocatedExternal, builtin],
+            forbidden: forbidden
+        )
+        XCTAssertEqual(resolved?.0, DockAnchor(displayUUID: "EXT-UUID-NEW-PORT", edge: .right))
+        XCTAssertEqual(resolved?.1, relocatedExternal)
+    }
+
+    func testResolveValidAnchorMatchesByNameAndKindWhenUUIDAndHardwareIDDiffer() {
+        let namedExternal = ScreenDescriptor(
+            displayUUID: "EXT-UUID-NEW",
+            localizedName: "LG UltraFine",
+            isBuiltin: false,
+            frame: CGRect(x: 0, y: 0, width: 1920, height: 1080),
+            visibleFrame: CGRect(x: 0, y: 0, width: 1920, height: 1050),
+            hardwareID: "999-888-777",
+            isMainDisplay: true
+        )
+        let pref = SavedDockPreference(
+            displayUUID: "EXT-UUID-OLD",
+            hardwareID: "111-222-333",
+            localizedName: "LG UltraFine",
+            isBuiltin: false,
+            edge: .left
+        )
+        let resolved = MagneticSnapEngine.resolveValidAnchor(
+            preference: pref,
+            screens: [namedExternal, builtin],
+            forbidden: nil
+        )
+        XCTAssertEqual(resolved?.0, DockAnchor(displayUUID: "EXT-UUID-NEW", edge: .left))
+    }
+
+    func testResolveValidAnchorMatchesByUniqueBuiltinFlagAsFinalFallback() {
+        let renamedExternal = ScreenDescriptor(
+            displayUUID: "EXT-NEW",
+            localizedName: "External Renamed",
+            isBuiltin: false,
+            frame: CGRect(x: 0, y: 0, width: 1920, height: 1080),
+            visibleFrame: CGRect(x: 0, y: 0, width: 1920, height: 1050),
+            hardwareID: "111-111-111",
+            isMainDisplay: true
+        )
+        let pref = SavedDockPreference(
+            displayUUID: "EXT-OLD",
+            hardwareID: "222-222-222",
+            localizedName: "Old External",
+            isBuiltin: false,
+            edge: .top
+        )
+        let resolved = MagneticSnapEngine.resolveValidAnchor(
+            preference: pref,
+            screens: [renamedExternal, builtin],
+            forbidden: nil
+        )
+        XCTAssertEqual(resolved?.0, DockAnchor(displayUUID: "EXT-NEW", edge: .top))
+    }
+
+    func testResolveValidAnchorFallsBackWhenSavedEdgeIsForbidden() {
+        let pref = SavedDockPreference(
+            displayUUID: builtin.displayUUID,
+            hardwareID: nil,
+            localizedName: builtin.localizedName,
+            isBuiltin: true,
+            edge: .bottom
+        )
+        let forbidden = DockAnchor(displayUUID: builtin.displayUUID, edge: .bottom)
+        let resolved = MagneticSnapEngine.resolveValidAnchor(
+            preference: pref,
+            screens: [external, builtin],
+            forbidden: forbidden
+        )
+        XCTAssertNotNil(resolved)
+        XCTAssertNotEqual(resolved?.0, forbidden)
+        XCTAssertEqual(resolved?.0, DockAnchor(displayUUID: external.displayUUID, edge: .bottom))
+    }
 }

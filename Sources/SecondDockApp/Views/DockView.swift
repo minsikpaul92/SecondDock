@@ -13,8 +13,8 @@ struct DockView: View {
     let onEmptyTrash: () -> Void
     let onSyncNow: () -> Void
     let onResetPosition: () -> Void
-    let onToggleWindowReservation: () -> Void
-    let onRequestAccessibility: () -> Void
+    let onSelectOverlapMode: (WindowOverlapProtectionMode) -> Void
+    let onPauseSecondDock: () -> Void
     let onQuitSecondDock: () -> Void
 
     var body: some View {
@@ -42,25 +42,43 @@ struct DockView: View {
         .contextMenu {
             Text(viewModel.statusText)
             Divider()
+            Button("SecondDock 일시 숨김") {
+                onPauseSecondDock()
+            }
             Button("지금 Dock 동기화") {
                 onSyncNow()
             }
             Button("위치 초기화") {
                 onResetPosition()
             }
-            if viewModel.hasAccessibilityPermission {
-                Button {
-                    onToggleWindowReservation()
-                } label: {
-                    if viewModel.isWindowReservationEnabled {
-                        Label("창 최대화 시 Dock 가림 방지", systemImage: "checkmark")
-                    } else {
-                        Text("창 최대화 시 Dock 가림 방지")
+            Menu("창 가림 방지") {
+                ForEach(WindowOverlapProtectionMode.allCases, id: \.self) { mode in
+                    let labelText: String = {
+                        switch mode {
+                        case .rectangleGapSync:
+                            return viewModel.isRectangleInstalled ? mode.displayNameKorean : "Rectangle 여백 자동 연동 (미설치)"
+                        case .accessibilityClamp:
+                            return viewModel.hasAccessibilityPermission ? mode.displayNameKorean : "접근성 강제 축소 (권한 필요)"
+                        case .off:
+                            return mode.displayNameKorean
+                        }
+                    }()
+
+                    Button {
+                        onSelectOverlapMode(mode)
+                    } label: {
+                        if viewModel.overlapProtectionMode == mode {
+                            Label(labelText, systemImage: "checkmark")
+                        } else {
+                            Text(labelText)
+                        }
                     }
+                    .disabled(mode == .rectangleGapSync && !viewModel.isRectangleInstalled)
                 }
-            } else {
-                Button("창 가림 방지 켜기 (접근성 권한 필요)") {
-                    onRequestAccessibility()
+
+                if viewModel.overlapProtectionMode == .rectangleGapSync && viewModel.isActive && !viewModel.isOnMainDisplay {
+                    Divider()
+                    Text("주 모니터 배치 시 자동 여백 적용")
                 }
             }
             Divider()

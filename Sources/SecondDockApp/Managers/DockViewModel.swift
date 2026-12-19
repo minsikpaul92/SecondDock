@@ -14,7 +14,12 @@ final class DockViewModel {
     var statusText: String = "초기화 중..."
     var currentAnchor: DockAnchor?
     var forbiddenAnchor: DockAnchor?
-    var isWindowReservationEnabled: Bool = true
+    var overlapProtectionMode: WindowOverlapProtectionMode = .off
+    var isRectangleInstalled: Bool = false
+    var isOnMainDisplay: Bool = false
+    var hasMultipleScreens: Bool = false
+    var isManuallyPaused: Bool = false
+    var autoShowOnDualMonitor: Bool = true
     var hasAccessibilityPermission: Bool = false
 
     init(

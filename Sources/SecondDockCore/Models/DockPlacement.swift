@@ -31,25 +31,113 @@ public struct DockAnchor: Codable, Equatable, Hashable, Sendable {
     }
 }
 
+public struct SavedDockPreference: Codable, Equatable, Hashable, Sendable {
+    public let displayUUID: String
+    public let hardwareID: String?
+    public let localizedName: String?
+    public let isBuiltin: Bool?
+    public let edge: DockEdge
+
+    public init(
+        displayUUID: String,
+        hardwareID: String? = nil,
+        localizedName: String? = nil,
+        isBuiltin: Bool? = nil,
+        edge: DockEdge
+    ) {
+        self.displayUUID = displayUUID
+        self.hardwareID = hardwareID
+        self.localizedName = localizedName
+        self.isBuiltin = isBuiltin
+        self.edge = edge
+    }
+
+    public init(anchor: DockAnchor, screen: ScreenDescriptor? = nil) {
+        self.displayUUID = anchor.displayUUID
+        self.hardwareID = screen?.hardwareID
+        self.localizedName = screen?.localizedName
+        self.isBuiltin = screen?.isBuiltin
+        self.edge = anchor.edge
+    }
+}
+
+public enum WindowOverlapProtectionMode: String, CaseIterable, Codable, Sendable {
+    case rectangleGapSync
+    case accessibilityClamp
+    case off
+
+    public var displayNameKorean: String {
+        switch self {
+        case .rectangleGapSync: return "Rectangle 여백 자동 연동 (추천)"
+        case .accessibilityClamp: return "접근성 강제 축소"
+        case .off: return "끄기"
+        }
+    }
+}
+
+public struct RectangleGapConfig: Equatable, Sendable {
+    public let top: Int
+    public let bottom: Int
+    public let left: Int
+    public let right: Int
+    public let mainScreenOnly: Bool
+
+    public init(top: Int, bottom: Int, left: Int, right: Int, mainScreenOnly: Bool) {
+        self.top = top
+        self.bottom = bottom
+        self.left = left
+        self.right = right
+        self.mainScreenOnly = mainScreenOnly
+    }
+
+    /// Computes Rectangle edge gaps when SecondDock is anchored on the primary/main display.
+    /// Returns `nil` for secondary displays or non-positive thickness because Rectangle free only
+    /// scopes gaps via `screenEdgeGapsOnMainScreenOnly`.
+    public static func compute(
+        screen: ScreenDescriptor,
+        edge: DockEdge,
+        reservedThickness: CGFloat
+    ) -> RectangleGapConfig? {
+        guard screen.isMainDisplay, reservedThickness > 0 else { return nil }
+        let gap = Int(ceil(reservedThickness))
+        switch edge {
+        case .top:
+            return RectangleGapConfig(top: gap, bottom: 0, left: 0, right: 0, mainScreenOnly: true)
+        case .bottom:
+            return RectangleGapConfig(top: 0, bottom: gap, left: 0, right: 0, mainScreenOnly: true)
+        case .left:
+            return RectangleGapConfig(top: 0, bottom: 0, left: gap, right: 0, mainScreenOnly: true)
+        case .right:
+            return RectangleGapConfig(top: 0, bottom: 0, left: 0, right: gap, mainScreenOnly: true)
+        }
+    }
+}
+
 public struct ScreenDescriptor: Equatable, Sendable {
     public let displayUUID: String
     public let localizedName: String
     public let isBuiltin: Bool
     public let frame: CGRect
     public let visibleFrame: CGRect
+    public let hardwareID: String?
+    public let isMainDisplay: Bool
 
     public init(
         displayUUID: String,
         localizedName: String,
         isBuiltin: Bool,
         frame: CGRect,
-        visibleFrame: CGRect
+        visibleFrame: CGRect,
+        hardwareID: String? = nil,
+        isMainDisplay: Bool = false
     ) {
         self.displayUUID = displayUUID
         self.localizedName = localizedName
         self.isBuiltin = isBuiltin
         self.frame = frame
         self.visibleFrame = visibleFrame
+        self.hardwareID = hardwareID
+        self.isMainDisplay = isMainDisplay
     }
 }
 
